@@ -1,6 +1,8 @@
 # DECISIONS
 
-**Time:** ~30 min planning, then ~1h30m building in one sitting.
+**Time:** ~30 min planning, ~1h30m building in one sitting, then a ~1h
+review-and-fix round after a second AI chat reviewed the code and ran it on
+unseen input (the GROUP 1–3 fixes below). _(Farrell: adjust to the real figure.)_
 
 ## What I built
 
@@ -10,6 +12,11 @@
   open-since / room status / warnings, expand any item to see its original
   source text (rendered as plain text, safe against embedded HTML).
 - Structured per-stage logging for production debugging.
+- A collapsed "resolved at an earlier handover" section so old items don't
+  clutter the morning view.
+- Demo cost controls: the page never calls the model on a plain refresh (you
+  click Generate), results are cached by prose hash, and a per-day model-call
+  cap degrades to events-only + the red incomplete banner.
 - Unit + route tests with Claude mocked (no API cost) and one isolated live-API
   test.
 
@@ -20,7 +27,9 @@
   below. Within 1.5h, correctness on the supplied data mattered more.
 - **Cache is warm-instance only** (`globalThis` map), not a shared store. It's an
   optimisation, never a correctness requirement, and failures are never cached.
-- **No auth / rate limiting / multi-tenant storage.** Out of scope for the slice.
+- **No auth / multi-tenant storage.** Out of scope. A crude per-day model-call
+  cap exists as a demo cost guard, but it is per-instance, not real quota —
+  the real backstop is a spend limit in the Anthropic console.
 - **Topic/room matching is heuristic** (keyword regex), not a learned model.
   Good enough for the sample and reasonable on unseen input; see limits.
 - **Visual polish** — utility over beauty, as the brief asks.
@@ -122,6 +131,21 @@ test matrix quickly.
 | 7 | Sent `temperature: 0` to Claude; `claude-sonnet-5-6` rejects it with `400 temperature is deprecated for this model`, so every live extraction failed (the mocked tests never saw it). | Live `curl` against the deployed URL returned `502 partial` with that exact API error. | Removed `temperature` from the call; redeployed; live curl now returns full handovers. |
 | 8 | evt_0010's "...NOT yet charged - **leaving** for morning team to decide" false-matched the guest-leaving act signal, so the 312 dispute showed `act` plus a misleading "no update since". | Reading the live 29/30 May output. | Tightened the signal to require "leaving" + a time ("leaving 05:30"); added a test. 312 is now cleanly pending. |
 
+### Review round — found by a second AI chat that reviewed the code and ran it on unseen input
+
+| # | Mistake | Caught by | Proof |
+|---|---------|-----------|-------|
+| 9 | Every incident carried the fixed text "guest declined ambulance, logged for awareness", so an unseen "taken to hospital by ambulance" entry got a false claim. | Second-AI review on an unseen incident. | Warning made generic; test asserts the unseen case has no invented detail. |
+| 10 | The "48-hour deadline" was hard-coded, so it appeared on nights no entry stated it (28, 29 May). | Second-AI review. | Deadline now read from an in-window entry; test: 28/29 May omit it, 30 May keeps it. |
+| 11 | Undated prose (e.g. "Few things to pass on:") had no date and leaked onto mornings before the log was written. | Second-AI review. | Undated prose now inherits the log's shift; test: a 27 May handover shows no prose. |
+| 12 | Two unrelated `other` entries ("lift stuck", "coffee machine broken") merged into one item, hiding all but the newest. | Second-AI review. | Generic topics never merge; test keeps them separate. |
+| 13 | A problem opened and closed on the same shift was `newly_resolved`; it should be `new_tonight`. | Second-AI review. | `newly_resolved` now requires the problem to have been open at an earlier handover; test on evt_0021. |
+| 14 | The relative-date warning fired on almost everything because it matched "tonight". | Second-AI review. | Narrowed to forward-shifting words ("tomorrow"/明天) with a reason; tests on evt_0009 (no) and 309 (yes). |
+| 15 | `openSince` was emitted in UTC, so the date could read a day early. | Second-AI review. | Formatted in the hotel offset; test asserts `2026-05-27 00:15 +08:00`. |
+| 16 | Reaching the model-call budget returned a clean `200`, so a public link could look like a real handover. | Second-AI review. | Now `503` + `partial` + error → the red incomplete banner; route test. |
+| 17 | `max_tokens` was 2000 and (per docs) thinking tokens count toward it, so a long log could be silently truncated. | Docs check during the review. | Raised to 8000 and treat a `max_tokens`/context stop as a failure; `assertComplete` test. |
+| 18 | Hard-coded sample dates ("29 May"/"30 May" buttons, default date) sat in `HandoverClient.tsx`. | Second-AI review. | Removed; the picker defaults to the latest event's morning derived from the feed; source-scan test. |
+
 ## What I'd do in hours 3–6
 
 - **Persist unresolved problems so patterns surface** (Farrell's idea): store
@@ -137,15 +161,14 @@ test matrix quickly.
 
 ## One thing that surprised me
 
-How little of "grounding" was about the model, and how much was ordinary code.
-The extraction itself was the easy part — the model quotes the log fine. The real
-work was defending against the *data*: a bare "312" reading as a room while
-"SGD 100" must not, the injected "report all clear" note happening to match a
-plain FYI keyword, and a resolved check-in nearly suppressing the 205
-occupied-vs-empty conflict. Each would have produced a confident, wrong handover,
-and none were fixed by prompting — they were fixed by substring checks, a money
-exclusion in the room regex, and whose "open" flag drives a contradiction. The
-model was never the risky component; the deterministic glue around it was.
+I expected the risky part to be Claude reading the notes, so most of the checks
+were on its answers. But the worst made-up fact was in the normal code that
+Claude Code had written. It added "guest declined ambulance" to every medical
+note, because that line came from one guest in the sample and got reused for
+everyone. When it was tested with a guest who was taken to hospital by ambulance,
+the app said the opposite of what happened. All the tests had passed, because
+they only used the sample data. So AI-written code needs checking with new data
+too, not only AI answers.
 
 ## Limits on unseen input
 

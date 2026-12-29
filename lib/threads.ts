@@ -1,6 +1,6 @@
 import type { RawEvent, Hotel, HandoverItem, SourceEntry } from "./schema";
 import type { ExtractionResult } from "./extract";
-import { cutoffInstant, tonightStart } from "./time";
+import { cutoffInstant, tonightStart, formatInTz } from "./time";
 
 // ---- Medical/incident entries (guest felt unwell, declined ambulance, logged
 // for awareness). Priority is a judgement call the brief asks the manager to
@@ -62,7 +62,10 @@ export function roomTokensOf(text: string, roomField?: string | null): string[] 
   return [...rooms];
 }
 
-const RELATIVE_DATE = /tomorrow|tonight|this morning|tmr|昨晚|明天|今晚|今早/i;
+// Only forward-shifting words create a genuinely ambiguous date (which calendar
+// day is "tomorrow"?). "tonight"/"this morning" refer to the current shift and
+// are not ambiguous, so they must not trigger the warning.
+const RELATIVE_DATE = /\btomorrow\b|\btmr\b|明天/i;
 const OUT_OF_ORDER = /out of order/i;
 
 // ---------- night-heading date parsing (prose) ----------
@@ -154,11 +157,29 @@ function classifyState(
   const earliest = sorted[0];
   const tStart = tonightStart(new Date(cutoffMs)).getTime();
 
+  const openedEarlier = earliest ? earliest.tsMs <= tStart : false;
+
+  // A clear fix of a real problem.
   const resolved = latest ? isClearFix(latest, thread.topic) : false;
   if (resolved && latest) {
-    const state =
-      latest.tsMs > tStart ? "newly_resolved" : "resolved_earlier";
+    // newly_resolved only if the problem was open at an earlier handover.
+    // If it opened and closed on the same (most recent) shift, it is new_tonight.
+    const state: HandoverItem["state"] = !openedEarlier
+      ? "new_tonight"
+      : latest.tsMs > tStart
+        ? "newly_resolved"
+        : "resolved_earlier";
     return { state, openSinceMs: earliest ? earliest.tsMs : null, resolved: true };
+  }
+
+  // Everything closed but not a tracked "fix" (e.g. a check-in, a handled
+  // noise call): informational, nothing to act on -> treat as done (fyi).
+  const anyOpen = thread.entries.some(
+    (e) => e.openState === "open" || e.openState === "uncertain",
+  );
+  if (!anyOpen && latest) {
+    const state: HandoverItem["state"] = !openedEarlier ? "new_tonight" : "resolved_earlier";
+    return { state, openSinceMs: null, resolved: true };
   }
 
   // open thread
@@ -227,19 +248,27 @@ function passportDetail(
   const checkIns = allEvents.filter((e) =>
     /check.?in|arrival/i.test(e.type) || /checked in|check-in|late arrival/i.test(e.description),
   );
-  const past: string[] = [];
+  // Only mention a deadline if an entry inside this thread states one. We take
+  // the number of hours from the source text rather than hard-coding it.
+  const blob = thread.entries.map((e) => `${e.rawText} ${e.text}`).join(" ");
+  const dl = blob.match(/(\d+)[\s-]?hour/i);
+  const deadlineHours = dl ? Number(dl[1]) : null;
+
   const missing: string[] = [];
-  for (const room of rooms) {
-    const ci = checkIns.find((e) => e.room === room);
-    if (!ci) {
-      missing.push(room);
-      continue;
+  if (deadlineHours !== null) {
+    const past: string[] = [];
+    for (const room of rooms) {
+      const ci = checkIns.find((e) => e.room === room);
+      if (!ci) {
+        missing.push(room);
+        continue;
+      }
+      const age = cutoffMs - Date.parse(ci.timestamp);
+      if (age > deadlineHours * 3600 * 1000) past.push(`${room} (checked in ${ci.timestamp})`);
     }
-    const age = cutoffMs - Date.parse(ci.timestamp);
-    if (age > 48 * 3600 * 1000) past.push(`${room} (checked in ${ci.timestamp})`);
+    if (past.length) notes.push(`Past the ${deadlineHours}-hour reporting deadline: ${past.join(", ")}.`);
+    if (missing.length) notes.push(`Check-in time not logged for: ${missing.join(", ")}.`);
   }
-  if (past.length) notes.push(`Past the 48-hour reporting deadline: ${past.join(", ")}.`);
-  if (missing.length) notes.push(`Check-in time not logged for: ${missing.join(", ")}.`);
   return notes;
 }
 
@@ -281,13 +310,24 @@ export function buildHandover(
     });
   }
 
-  for (const pe of extraction.entries) {
+  // Date every prose entry we can, then derive the log's own shift as the
+  // earliest dated entry. Undated entries (e.g. greetings, "Few things to pass
+  // on:") inherit that instant, so prose never surfaces on a morning before the
+  // log was written.
+  const proseParsed = extraction.entries.map((pe) =>
+    parseProseInstant(pe.nightHeading, year, hotel.timezone),
+  );
+  const dated = proseParsed.filter((x): x is number => x !== null);
+  const proseLogInstant = dated.length ? Math.min(...dated) : null;
+
+  extraction.entries.forEach((pe, i) => {
     master[pe.id] = { text: pe.quote };
-    const tsMs = parseProseInstant(pe.nightHeading, year, hotel.timezone);
-    if (pe.nightHeading && tsMs === null) {
+    const parsed = proseParsed[i]!;
+    if (pe.nightHeading && parsed === null) {
       warnings.push(`Could not parse the night date for a prose entry: "${pe.nightHeading}"`);
     }
-    if (tsMs !== null && tsMs > cutoffMs) continue; // prose from a later shift
+    const tsMs = parsed ?? proseLogInstant;
+    if (tsMs !== null && tsMs > cutoffMs) return; // prose from a later shift
     uentries.push({
       ref: pe.id,
       source: "prose",
@@ -300,7 +340,7 @@ export function buildHandover(
       relativeDate: RELATIVE_DATE.test(pe.quote),
       kind: pe.synthetic ? "prose-uncovered" : "prose",
     });
-  }
+  });
 
   // ---- contradiction pass: same room asserted both occupied and vacated ----
   const OCCUPIED = /in-house|in house|still shows|staying|checked in through|系统/i;
@@ -326,11 +366,16 @@ export function buildHandover(
   }
 
   // ---- union-find grouping for the rest, within a topic, by room overlap ----
+  // Generic buckets are not a shared problem: two "other"/"uncovered" entries
+  // must never merge, even with a shared or absent room (e.g. "lift is stuck"
+  // and "coffee machine is broken" stay separate items).
+  const GENERIC = new Set(["other", "uncovered"]);
   const rest = uentries.filter((e) => !usedInContradiction.has(e.ref));
   const uf = new UF(rest.length);
   for (let i = 0; i < rest.length; i++) {
     for (let j = i + 1; j < rest.length; j++) {
-      if (rest[i]!.topic === rest[j]!.topic && overlaps(rest[i]!.rooms, rest[j]!.rooms)) {
+      const t = rest[i]!.topic;
+      if (t === rest[j]!.topic && !GENERIC.has(t) && overlaps(rest[i]!.rooms, rest[j]!.rooms)) {
         uf.union(i, j);
       }
     }
@@ -362,13 +407,13 @@ export function buildHandover(
       ...thread.entries.map((e) => e.tsMs ?? -Infinity),
     );
     const tStart = tonightStart(new Date(cutoffMs)).getTime();
-    let openSinceStr = openSinceMs ? new Date(openSinceMs).toISOString() : undefined;
+    const openSinceStr = openSinceMs ? formatInTz(openSinceMs, hotel.timezone) : undefined;
     // Incidents keep the priority the manager chose; they are not downgraded
     // for staleness (a flagged medical incident should not quietly drop).
     if (priority === "act" && !resolved && latestMs <= tStart && thread.topic !== "incident") {
       priority = "pending";
       const since = Number.isFinite(latestMs)
-        ? new Date(latestMs).toISOString()
+        ? formatInTz(latestMs, hotel.timezone)
         : "an unknown date";
       itemWarnings.push(`No update since ${since}.`);
     }
@@ -380,12 +425,12 @@ export function buildHandover(
     }
     if (thread.topic === "incident") {
       itemWarnings.push(
-        "Priority is a judgement call (guest declined ambulance, logged for awareness); confirm with manager.",
+        "Medical/incident entry — priority is a judgement call; confirm with manager.",
       );
     }
     if (thread.entries.some((e) => e.relativeDate)) {
       itemWarnings.push(
-        "Contains a relative date (e.g. \"tomorrow\"); the actual date is unclear — verify, do not assume.",
+        'Contains a relative date ("tomorrow"); the exact calendar day is ambiguous (it was written overnight, so "tomorrow" could be either date) — verify before acting, do not assume.',
       );
     }
 

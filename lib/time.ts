@@ -30,6 +30,20 @@ export function filterToCutoff(events: RawEvent[], cutoff: Date): RawEvent[] {
     .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
 }
 
+/**
+ * Format an instant in a fixed-offset hotel timezone as a readable
+ * "YYYY-MM-DD HH:mm +08:00". Avoids showing UTC (which can be a day off).
+ */
+export function formatInTz(ms: number, timezone: string): string {
+  const m = timezone.match(/^([+-])(\d{2}):(\d{2})$/);
+  if (!m) return new Date(ms).toISOString();
+  const sign = m[1] === "-" ? -1 : 1;
+  const offsetMin = sign * (Number(m[2]) * 60 + Number(m[3]));
+  // Shift so the UTC fields of `shifted` read as the local wall-clock time.
+  const shifted = new Date(ms + offsetMin * 60_000);
+  return `${shifted.toISOString().slice(0, 16).replace("T", " ")} ${timezone}`;
+}
+
 /** True when the event happened on the most recent shift (after tonightStart). */
 export function isTonight(event: RawEvent, cutoff: Date): boolean {
   const t = Date.parse(event.timestamp);

@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import type { Hotel, RawEvent, HandoverResponse, HandoverItem } from "@/lib/schema";
 import { SourceText } from "./SourceText";
+import { partitionItems } from "@/lib/view";
 
 interface Props {
   hotel: Hotel;
@@ -69,6 +70,43 @@ export function HandoverClient({ hotel, events, proseText, defaultMorning }: Pro
 
   const groups: HandoverItem["priority"][] = ["act", "pending", "fyi"];
   const items = data?.items ?? [];
+  const { active, earlier } = partitionItems(items);
+
+  const renderItem = (item: HandoverItem, key: string) => (
+    <div key={key} style={{ border: "1px solid #e4e4e7", borderRadius: 8, padding: 12, margin: "10px 0" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 12, color: "#52525b", marginBottom: 4 }}>
+        <span style={{ fontWeight: 600 }}>{STATE_LABEL[item.state]}</span>
+        {item.openSince && <span>· open since {item.openSince}</span>}
+        {item.roomStatus && (
+          <span style={{ color: "#b91c1c", fontWeight: 600 }}>· {item.roomStatus}</span>
+        )}
+      </div>
+      <div>{item.text}</div>
+      {item.warnings && item.warnings.length > 0 && (
+        <ul style={{ color: "#b45309", fontSize: 13, margin: "6px 0 0" }}>
+          {item.warnings.map((w, i) => (
+            <li key={i}>{w}</li>
+          ))}
+        </ul>
+      )}
+      <button
+        style={{ marginTop: 8, fontSize: 12 }}
+        onClick={() => setOpen((o) => ({ ...o, [key]: !o[key] }))}
+      >
+        {open[key] ? "Hide source" : `Show source (${item.refs.length})`}
+      </button>
+      {open[key] && (
+        <div>
+          {item.refs.map((ref) => (
+            <div key={ref} style={{ marginTop: 6 }}>
+              <code style={{ fontSize: 12, color: "#3f3f46" }}>{ref}</code>
+              <SourceText text={data?.sources[ref]?.text ?? "(source not found)"} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 820, margin: "0 auto", padding: 24, color: "#18181b" }}>
@@ -86,8 +124,6 @@ export function HandoverClient({ hotel, events, proseText, defaultMorning }: Pro
           onChange={(e) => pick(e.target.value)}
           style={{ padding: 6 }}
         />
-        <button onClick={() => pick("2026-05-29")}>29 May</button>
-        <button onClick={() => pick("2026-05-30")}>30 May</button>
         <button onClick={() => run(morning)} disabled={loading} style={{ fontWeight: 600 }}>
           {loading ? "Generating…" : "Generate handover"}
         </button>
@@ -138,7 +174,7 @@ export function HandoverClient({ hotel, events, proseText, defaultMorning }: Pro
       )}
 
       {groups.map((g) => {
-        const gi = items.filter((i) => i.priority === g);
+        const gi = active.filter((i) => i.priority === g);
         if (gi.length === 0) return null;
         const meta = PRIORITY_META[g];
         return (
@@ -146,47 +182,19 @@ export function HandoverClient({ hotel, events, proseText, defaultMorning }: Pro
             <h2 style={{ color: meta.color, fontSize: 16, borderBottom: `2px solid ${meta.color}`, paddingBottom: 4 }}>
               {meta.label} ({gi.length})
             </h2>
-            {gi.map((item, idx) => {
-              const key = `${g}-${idx}`;
-              return (
-                <div key={key} style={{ border: "1px solid #e4e4e7", borderRadius: 8, padding: 12, margin: "10px 0" }}>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 12, color: "#52525b", marginBottom: 4 }}>
-                    <span style={{ fontWeight: 600 }}>{STATE_LABEL[item.state]}</span>
-                    {item.openSince && <span>· open since {item.openSince}</span>}
-                    {item.roomStatus && (
-                      <span style={{ color: "#b91c1c", fontWeight: 600 }}>· {item.roomStatus}</span>
-                    )}
-                  </div>
-                  <div>{item.text}</div>
-                  {item.warnings && item.warnings.length > 0 && (
-                    <ul style={{ color: "#b45309", fontSize: 13, margin: "6px 0 0" }}>
-                      {item.warnings.map((w, i) => (
-                        <li key={i}>{w}</li>
-                      ))}
-                    </ul>
-                  )}
-                  <button
-                    style={{ marginTop: 8, fontSize: 12 }}
-                    onClick={() => setOpen((o) => ({ ...o, [key]: !o[key] }))}
-                  >
-                    {open[key] ? "Hide source" : `Show source (${item.refs.length})`}
-                  </button>
-                  {open[key] && (
-                    <div>
-                      {item.refs.map((ref) => (
-                        <div key={ref} style={{ marginTop: 6 }}>
-                          <code style={{ fontSize: 12, color: "#3f3f46" }}>{ref}</code>
-                          <SourceText text={data?.sources[ref]?.text ?? "(source not found)"} />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {gi.map((item, idx) => renderItem(item, `${g}-${idx}`))}
           </section>
         );
       })}
+
+      {earlier.length > 0 && (
+        <details style={{ margin: "18px 0" }}>
+          <summary style={{ color: "#52525b", cursor: "pointer" }}>
+            Resolved at an earlier handover ({earlier.length})
+          </summary>
+          {earlier.map((item, idx) => renderItem(item, `earlier-${idx}`))}
+        </details>
+      )}
     </main>
   );
 }

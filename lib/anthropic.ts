@@ -6,6 +6,20 @@ export const MODEL = "claude-sonnet-5-6";
 // prompt change invalidates old cached results instead of serving stale ones.
 export const PROMPT_VERSION = "v1";
 
+/**
+ * Treat a truncated response as a failure. `max_tokens` means the output hit
+ * the limit; `model_context_window_exceeded` means it filled the context
+ * window. In both cases the JSON is likely cut off, so we throw (the caller
+ * retries once, then returns a 502 partial) rather than parse half an answer.
+ * Note: with adaptive thinking, thinking tokens count toward max_tokens, which
+ * is why max_tokens below is generous.
+ */
+export function assertComplete(stopReason: string | null): void {
+  if (stopReason === "max_tokens" || stopReason === "model_context_window_exceeded") {
+    throw new Error(`Model response was truncated (stop_reason: ${stopReason})`);
+  }
+}
+
 /** A minimal text-completion function. Lets tests inject a fake model. */
 export type Completer = (args: {
   system: string;
@@ -36,7 +50,9 @@ function getClient(): Anthropic {
 export const liveCompleter: Completer = async ({ system, user }) => {
   const resp = await getClient().messages.create({
     model: MODEL,
-    max_tokens: 2000,
+    // Generous so a long log (and any adaptive-thinking tokens) can't truncate
+    // the JSON. A truncated answer is caught below and treated as a failure.
+    max_tokens: 8000,
     // NOTE: no `temperature` — it is deprecated for this model and the API
     // rejects the request with a 400 if it is sent.
     system,
@@ -46,6 +62,7 @@ export const liveCompleter: Completer = async ({ system, user }) => {
     input: resp.usage.input_tokens,
     output: resp.usage.output_tokens,
   };
+  assertComplete(resp.stop_reason);
   return resp.content
     .map((b) => (b.type === "text" ? b.text : ""))
     .join("")

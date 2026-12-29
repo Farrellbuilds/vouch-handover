@@ -161,6 +161,108 @@ describe("buildHandover — unseen hotel, different rooms and timezone", () => {
   });
 });
 
+const emptyExtraction: ExtractionResult = { entries: [], sources: {}, warnings: [], fromCache: false };
+
+describe("GROUP 1 — grounding", () => {
+  it("does not invent incident details for an unseen incident", () => {
+    const inc: RawEvent = {
+      id: "x_inc", timestamp: "2026-05-30T02:00:00+08:00", type: "incident", room: "909",
+      guest: null, description: "Guest taken to hospital by ambulance after a fall.", status: "pending",
+    };
+    const { items } = buildHandover([inc], emptyExtraction, hotel, "2026-05-30");
+    const it = one(items, "x_inc");
+    const w = (it.warnings ?? []).join(" ");
+    expect(w).not.toMatch(/declined ambulance|logged for awareness/i);
+    expect((it.warnings ?? []).some((x) => /confirm with manager/i.test(x))).toBe(true);
+  });
+
+  it("only mentions a deadline when an in-window entry states it", () => {
+    const text28 = one(buildFor("2026-05-28").items, "evt_0003").text;
+    const text29 = one(buildFor("2026-05-29").items, "evt_0003").text;
+    const text30 = one(buildFor("2026-05-30").items, "evt_0019").text;
+    expect(text28).not.toMatch(/48|hour|deadline/i);
+    expect(text29).not.toMatch(/48 ?hour|deadline/i);
+    expect(text30).toMatch(/48/);
+    expect(text30).toMatch(/deadline/i);
+  });
+
+  it("does not show prose (even undated) on a morning before the log was written", () => {
+    // prose_u has no parsed night date; it must still be tied to the log's shift
+    // (derived from the dated entries) and excluded before that shift.
+    const ext: ExtractionResult = {
+      fromCache: false, sources: {}, warnings: [],
+      entries: [
+        { id: "prose_d", quote: "309 deposit still not settled", nightHeading: NH, room: "309", topic: "deposit", openState: "open", text: "309 deposit not settled." },
+        { id: "prose_u", quote: "Few things to pass on:", nightHeading: null, room: null, topic: "other", openState: "uncertain", text: "Few things to pass on:", synthetic: true },
+      ],
+    };
+    const items27 = buildHandover(filterToCutoff(allEvents, cutoffInstant("2026-05-27", hotel.timezone)), ext, hotel, "2026-05-27").items;
+    const refs27 = items27.flatMap((i) => i.refs);
+    expect(refs27.filter((r) => r.startsWith("prose_"))).toEqual([]);
+    // but on the 28th both appear
+    const items28 = buildHandover(filterToCutoff(allEvents, cutoffInstant("2026-05-28", hotel.timezone)), ext, hotel, "2026-05-28").items;
+    const refs28 = items28.flatMap((i) => i.refs);
+    expect(refs28).toContain("prose_d");
+    expect(refs28).toContain("prose_u");
+  });
+});
+
+describe("GROUP 1b — generic 'other' entries never merge", () => {
+  const mk = (id: string, description: string, room: string | null): RawEvent => ({
+    id, timestamp: "2026-05-30T02:00:00+08:00", type: "note", room, guest: null, description, status: "unresolved",
+  });
+  it("keeps two unrelated 'other' problems as separate items (no room)", () => {
+    const { items } = buildHandover(
+      [mk("lift", "The lift is stuck on level 3.", null), mk("coffee", "The coffee machine is broken.", null)],
+      emptyExtraction, hotel, "2026-05-30",
+    );
+    expect(one(items, "lift").refs).toEqual(["lift"]);
+    expect(one(items, "coffee").refs).toEqual(["coffee"]);
+  });
+  it("keeps two unrelated 'other' problems separate even when they share a room", () => {
+    const { items } = buildHandover(
+      [mk("a", "The TV does not turn on.", "501"), mk("b", "The kettle is missing.", "501")],
+      emptyExtraction, hotel, "2026-05-30",
+    );
+    expect(one(items, "a").refs).toEqual(["a"]);
+    expect(one(items, "b").refs).toEqual(["b"]);
+  });
+});
+
+describe("GROUP 2 — states, priority, warnings, openSince", () => {
+  const items30 = buildFor("2026-05-30").items;
+
+  it("opened-and-closed-tonight is new_tonight, not newly_resolved", () => {
+    const noise = one(items30, "evt_0021"); // noise from 307, resolved same shift
+    expect(noise.state).toBe("new_tonight");
+  });
+
+  it("newly_resolved only when the problem was open at an earlier handover", () => {
+    const leak29 = one(buildFor("2026-05-29").items, "evt_0013");
+    expect(leak29.state).toBe("newly_resolved"); // open since 27, fixed on 29
+  });
+
+  it("a resolved check-in with no problem is fyi", () => {
+    expect(one(items30, "evt_0020").priority).toBe("fyi"); // 108 late arrival
+    expect(one(items30, "evt_0001").priority).toBe("fyi");
+  });
+
+  it("does not flag a relative date just because text says 'tonight'", () => {
+    const pass = one(items30, "evt_0019"); // compliance; evt_0009 says 'tonight'
+    expect((pass.warnings ?? []).some((w) => /relative date/i.test(w))).toBe(false);
+  });
+
+  it("still flags a genuine 'tomorrow' departure ambiguity (309)", () => {
+    const dep = one(items30, "evt_0014");
+    expect((dep.warnings ?? []).some((w) => /relative date/i.test(w))).toBe(true);
+  });
+
+  it("shows openSince in the hotel timezone, readable", () => {
+    const dep = one(items30, "evt_0014"); // opens via evt_0007 at 2026-05-27T00:15+08:00
+    expect(dep.openSince).toMatch(/^2026-05-27 00:15 \+08:00$/);
+  });
+});
+
 describe("buildHandover — guest-leaving signal", () => {
   it("220 early checkout (leaving 05:30) is act on 29 May", () => {
     const e = one(buildFor("2026-05-29").items, "evt_0017");

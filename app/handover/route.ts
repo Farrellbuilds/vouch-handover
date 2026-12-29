@@ -72,15 +72,18 @@ export async function POST(req: Request): Promise<Response> {
   // result or an empty prose costs nothing and is always allowed.
   const needsFreshCall = data.proseText.trim().length > 0 && !isCached(data.proseText);
   if (needsFreshCall && !spendModelCall()) {
+    // Treat a reached budget like a model failure: non-2xx + partial, so the
+    // page shows the red "incomplete" banner rather than a clean handover.
     const built = buildHandover(inWindow, EMPTY_EXTRACTION, data.hotel, data.morningDate);
-    logStage({ ...base, stage: "respond", status: 200, note: "budget-reached", counts: priorityCounts(built.items) });
+    logStage({ ...base, stage: "respond", status: 503, note: "budget-reached", counts: priorityCounts(built.items) });
     const body: HandoverResponse = {
       morningDate: data.morningDate,
       items: built.items,
       sources: built.sources,
       warnings: [...built.warnings, BUDGET_WARNING],
+      partial: true,
     };
-    return NextResponse.json(body, { status: 200 });
+    return NextResponse.json({ ...body, error: BUDGET_WARNING }, { status: 503 });
   }
 
   let extraction: ExtractionResult;
