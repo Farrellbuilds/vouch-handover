@@ -5,8 +5,9 @@ import {
   parseHandoverBody,
 } from "@/lib/parse";
 import { cutoffInstant, filterToCutoff } from "@/lib/time";
-import { extractEntries, type ExtractionResult } from "@/lib/extract";
+import { extractEntries, isCached, type ExtractionResult } from "@/lib/extract";
 import { takeLastUsage } from "@/lib/anthropic";
+import { spendModelCall, BUDGET_WARNING } from "@/lib/budget";
 import { buildHandover } from "@/lib/threads";
 import { logStage, newRequestId } from "@/lib/logger";
 import type { HandoverResponse, HandoverItem } from "@/lib/schema";
@@ -66,6 +67,21 @@ export async function POST(req: Request): Promise<Response> {
     status: 200,
     counts: { events: data.events.length, inWindow: inWindow.length, proseChars: data.proseText.length },
   });
+
+  // Demo cost guard: a fresh (uncached) model call needs budget. A cached
+  // result or an empty prose costs nothing and is always allowed.
+  const needsFreshCall = data.proseText.trim().length > 0 && !isCached(data.proseText);
+  if (needsFreshCall && !spendModelCall()) {
+    const built = buildHandover(inWindow, EMPTY_EXTRACTION, data.hotel, data.morningDate);
+    logStage({ ...base, stage: "respond", status: 200, note: "budget-reached", counts: priorityCounts(built.items) });
+    const body: HandoverResponse = {
+      morningDate: data.morningDate,
+      items: built.items,
+      sources: built.sources,
+      warnings: [...built.warnings, BUDGET_WARNING],
+    };
+    return NextResponse.json(body, { status: 200 });
+  }
 
   let extraction: ExtractionResult;
   const tExtract = Date.now();

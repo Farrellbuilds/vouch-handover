@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { Hotel, RawEvent, HandoverResponse, HandoverItem } from "@/lib/schema";
 import { SourceText } from "./SourceText";
 
@@ -63,16 +63,9 @@ export function HandoverClient({ hotel, events, proseText, defaultMorning }: Pro
     [hotel, events, proseText],
   );
 
-  useEffect(() => {
-    void run(morning);
-    // run once on mount for the default morning
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const pick = (date: string) => {
-    setMorning(date);
-    void run(date);
-  };
+  // No auto-fetch on mount: a page load / refresh must never trigger a model
+  // call. The manager picks a morning and clicks Generate.
+  const pick = (date: string) => setMorning(date);
 
   const groups: HandoverItem["priority"][] = ["act", "pending", "fyi"];
   const items = data?.items ?? [];
@@ -95,10 +88,17 @@ export function HandoverClient({ hotel, events, proseText, defaultMorning }: Pro
         />
         <button onClick={() => pick("2026-05-29")}>29 May</button>
         <button onClick={() => pick("2026-05-30")}>30 May</button>
-        <button onClick={() => run(morning)} disabled={loading}>
-          {loading ? "Loading…" : "Refresh"}
+        <button onClick={() => run(morning)} disabled={loading} style={{ fontWeight: 600 }}>
+          {loading ? "Generating…" : "Generate handover"}
         </button>
       </div>
+
+      {!data && !loading && !error && (
+        <p style={{ color: "#52525b" }}>
+          Pick a morning, then click <strong>Generate handover</strong>. (A page
+          refresh alone does not call the model.)
+        </p>
+      )}
 
       {loading && <p role="status">Generating handover…</p>}
 

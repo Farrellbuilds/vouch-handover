@@ -4,6 +4,7 @@ import eventsData from "../../data/events.json";
 // Mock the extraction stage so route tests never hit the real API.
 vi.mock("@/lib/extract", () => ({
   extractEntries: vi.fn(),
+  isCached: vi.fn(() => false),
 }));
 
 import { POST } from "./route";

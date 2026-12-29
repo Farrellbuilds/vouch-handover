@@ -77,6 +77,10 @@ Response:
 - `4xx` for malformed JSON, bad dates/timestamps/types; `413` if `proseText` > 20,000 chars.
 - Empty feed → `200` with `["No input received; verify the feed."]` (never a false all-clear).
 - Extraction failure → `502` with `partial: true` and events-only items (not a valid-looking empty handover).
+- **Demo cost guard:** results are cached by prose hash, the page never calls the
+  model on a plain page load/refresh (you click *Generate*), and a per-day
+  model-call cap (`MAX_MODEL_CALLS_PER_DAY`, default 50) serves events-only once
+  reached. The real backstop is a spend limit set in the Anthropic console.
 
 ### Sample curl
 

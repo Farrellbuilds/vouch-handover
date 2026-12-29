@@ -209,6 +209,12 @@ function runChecks(
 
 // ---------- Public entry point ----------
 
+/** True when this prose already has a cached result (so no model call is needed). */
+export function isCached(proseText: string): boolean {
+  if (proseText.trim().length === 0) return true;
+  return cacheGet(cacheKey(proseText, MODEL, PROMPT_VERSION)) !== undefined;
+}
+
 export async function extractEntries(
   proseText: string,
   completer: Completer = liveCompleter,
