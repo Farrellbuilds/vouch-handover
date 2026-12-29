@@ -114,8 +114,9 @@ describe("buildHandover — 30 May", () => {
     expect((s.warnings ?? []).some((w) => /no update since/i.test(w))).toBe(true);
   });
 
-  it("incident (301) carries the manager-confirm warning", () => {
+  it("incident (301) is act (Farrell's call) with the manager-confirm warning", () => {
     const inc = one(items, "evt_0016");
+    expect(inc.priority).toBe("act");
     expect((inc.warnings ?? []).some((w) => /confirm with manager/i.test(w))).toBe(true);
   });
 

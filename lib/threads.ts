@@ -6,7 +6,7 @@ import { cutoffInstant, tonightStart } from "./time";
 // for awareness). Priority is a judgement call the brief asks the manager to
 // confirm.
 // Default below; the item always carries a warning flagging it for review.
-export const INCIDENT_DEFAULT_PRIORITY: HandoverItem["priority"] = "fyi";
+export const INCIDENT_DEFAULT_PRIORITY: HandoverItem["priority"] = "act";
 
 type OpenState = "open" | "closed" | "uncertain";
 
@@ -361,7 +361,9 @@ export function buildHandover(
     );
     const tStart = tonightStart(new Date(cutoffMs)).getTime();
     let openSinceStr = openSinceMs ? new Date(openSinceMs).toISOString() : undefined;
-    if (priority === "act" && !resolved && latestMs <= tStart) {
+    // Incidents keep the priority the manager chose; they are not downgraded
+    // for staleness (a flagged medical incident should not quietly drop).
+    if (priority === "act" && !resolved && latestMs <= tStart && thread.topic !== "incident") {
       priority = "pending";
       const since = Number.isFinite(latestMs)
         ? new Date(latestMs).toISOString()
