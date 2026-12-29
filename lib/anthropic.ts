@@ -14,6 +14,15 @@ export type Completer = (args: {
 
 let client: Anthropic | null = null;
 
+// Token usage of the most recent live call, for structured logging.
+// Null after a cached result or a mocked completer (no live call happened).
+let lastUsage: { input: number; output: number } | null = null;
+export function takeLastUsage(): { input: number; output: number } | null {
+  const u = lastUsage;
+  lastUsage = null;
+  return u;
+}
+
 function getClient(): Anthropic {
   if (!client) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -32,6 +41,10 @@ export const liveCompleter: Completer = async ({ system, user }) => {
     system,
     messages: [{ role: "user", content: user }],
   });
+  lastUsage = {
+    input: resp.usage.input_tokens,
+    output: resp.usage.output_tokens,
+  };
   return resp.content
     .map((b) => (b.type === "text" ? b.text : ""))
     .join("")
