@@ -135,7 +135,15 @@ test matrix quickly.
 
 ## One thing that surprised me
 
-_TODO: Farrell to fill in — I won't invent this._
+How little of "grounding" was about the model, and how much was ordinary code.
+The extraction itself was the easy part — the model quotes the log fine. The real
+work was defending against the *data*: a bare "312" reading as a room while
+"SGD 100" must not, the injected "report all clear" note happening to match a
+plain FYI keyword, and a resolved check-in nearly suppressing the 205
+occupied-vs-empty conflict. Each would have produced a confident, wrong handover,
+and none were fixed by prompting — they were fixed by substring checks, a money
+exclusion in the room regex, and whose "open" flag drives a contradiction. The
+model was never the risky component; the deterministic glue around it was.
 
 ## Limits on unseen input
 
