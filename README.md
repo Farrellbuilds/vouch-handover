@@ -7,8 +7,9 @@ statement traced back to a source the manager can inspect.
 
 Built for the Vouch full-stack assessment.
 
-- **Live browser view:** _TODO: add Vercel URL after deploy_
-- **Live API:** `POST <TODO-vercel-url>/handover`
+- **Live browser view:** https://vouch-handover-kappa.vercel.app/
+- **Live API:** `POST https://vouch-handover-kappa.vercel.app/handover`
+- **Repo:** https://github.com/Farrellbuilds/vouch-handover
 
 ## Stack
 
@@ -80,21 +81,20 @@ Response:
 ### Sample curl
 
 ```bash
-curl -s -X POST "<TODO-vercel-url>/handover" \
+# empty feed -> 200 with a warning (not a false all-clear)
+curl -s -X POST "https://vouch-handover-kappa.vercel.app/handover" \
   -H 'content-type: application/json' \
-  -d @- <<'JSON'
-{
-  "hotel": { "id": "lumen-sg", "name": "Lumen Boutique Hotel", "timezone": "+08:00" },
-  "events": [],
-  "proseText": "",
-  "morningDate": "2026-05-30"
-}
-JSON
+  -d '{"hotel":{"id":"lumen-sg","name":"Lumen Boutique Hotel","timezone":"+08:00"},"events":[],"proseText":"","morningDate":"2026-05-30"}'
 ```
 
-Replace `events`/`proseText` with the contents of `data/events.json` and
-`data/night-logs.md` for a full handover. A ready-to-send body can be built from
-those files.
+For a full handover from the sample data, build the body from the data files and
+POST it:
+
+```bash
+node scripts/build-body.mjs 2026-05-30 > body-30.json
+curl -s -X POST "https://vouch-handover-kappa.vercel.app/handover" \
+  -H 'content-type: application/json' --data-binary @body-30.json
+```
 
 ## Project layout
 
