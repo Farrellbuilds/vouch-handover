@@ -6,8 +6,7 @@ reviewed it with inputs that weren't in the sample and fixed what I found, which
 went past the two hours. Those fixes are separate commits, so you can see what
 the two-hour version looked like.
 
-**Who did what:** Claude Code wrote the code and tests, I made the product
-decisions and committed each part, and I ran the review using a second AI chat.
+**Who did what:** Claude Code wrote the code and tests and made the commits. I made the product decisions, tested the live page, and ran the review using a second AI chat.
 
 ## What I built
 
