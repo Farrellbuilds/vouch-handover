@@ -4,7 +4,7 @@ export const MODEL = "claude-sonnet-5-6";
 
 // Bump when the extraction prompt changes: it is part of the cache key, so a
 // prompt change invalidates old cached results instead of serving stale ones.
-export const PROMPT_VERSION = "v1";
+export const PROMPT_VERSION = "v2";
 
 /**
  * Treat a truncated response as a failure. `max_tokens` means the output hit

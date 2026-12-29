@@ -44,6 +44,32 @@ export function formatInTz(ms: number, timezone: string): string {
   return `${shifted.toISOString().slice(0, 16).replace("T", " ")} ${timezone}`;
 }
 
+const MONTH_LABELS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/**
+ * Prose/typed notes carry only a night date, never a clock time. We date them
+ * at 06:00 for SORTING, but that 06:00 must never be shown — the log never
+ * states it. Render the date the note belongs to instead, e.g.
+ * "night before 28 May, time not logged".
+ */
+export function formatNightBefore(ms: number, timezone: string): string {
+  const m = timezone.match(/^([+-])(\d{2}):(\d{2})$/);
+  let shifted: Date;
+  if (!m) {
+    shifted = new Date(ms);
+  } else {
+    const sign = m[1] === "-" ? -1 : 1;
+    const offsetMin = sign * (Number(m[2]) * 60 + Number(m[3]));
+    shifted = new Date(ms + offsetMin * 60_000);
+  }
+  const day = shifted.getUTCDate();
+  const month = MONTH_LABELS[shifted.getUTCMonth()]!;
+  return `night before ${day} ${month}, time not logged`;
+}
+
 /** True when the event happened on the most recent shift (after tonightStart). */
 export function isTonight(event: RawEvent, cutoff: Date): boolean {
   const t = Date.parse(event.timestamp);

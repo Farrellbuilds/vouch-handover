@@ -1,6 +1,6 @@
 import type { RawEvent, Hotel, HandoverItem, SourceEntry } from "./schema";
 import type { ExtractionResult } from "./extract";
-import { cutoffInstant, tonightStart, formatInTz } from "./time";
+import { cutoffInstant, tonightStart, formatInTz, formatNightBefore } from "./time";
 
 // ---- Medical/incident entries (guest felt unwell, declined ambulance, logged
 // for awareness). Priority is a judgement call the brief asks the manager to
@@ -148,7 +148,14 @@ interface Thread {
 function classifyState(
   thread: Thread,
   cutoffMs: number,
-): { state: HandoverItem["state"]; openSinceMs: number | null; resolved: boolean } {
+): {
+  state: HandoverItem["state"];
+  openSinceMs: number | null;
+  // The entry openSinceMs came from. When it is prose, the instant is a 06:00
+  // sort placeholder, not a logged time, so it must be shown as a date only.
+  openSinceEntry: UEntry | null;
+  resolved: boolean;
+} {
   const dated = thread.entries.filter((e) => e.tsMs !== null) as (UEntry & {
     tsMs: number;
   })[];
@@ -169,7 +176,12 @@ function classifyState(
       : latest.tsMs > tStart
         ? "newly_resolved"
         : "resolved_earlier";
-    return { state, openSinceMs: earliest ? earliest.tsMs : null, resolved: true };
+    return {
+      state,
+      openSinceMs: earliest ? earliest.tsMs : null,
+      openSinceEntry: earliest ?? null,
+      resolved: true,
+    };
   }
 
   // Everything closed but not a tracked "fix" (e.g. a check-in, a handled
@@ -179,7 +191,7 @@ function classifyState(
   );
   if (!anyOpen && latest) {
     const state: HandoverItem["state"] = !openedEarlier ? "new_tonight" : "resolved_earlier";
-    return { state, openSinceMs: null, resolved: true };
+    return { state, openSinceMs: null, openSinceEntry: null, resolved: true };
   }
 
   // open thread
@@ -187,7 +199,7 @@ function classifyState(
   const allTonight =
     dated.length > 0 && dated.every((e) => e.tsMs > tStart);
   const state: HandoverItem["state"] = allTonight ? "new_tonight" : "still_open";
-  return { state, openSinceMs: firstMs, resolved: false };
+  return { state, openSinceMs: firstMs, openSinceEntry: earliest ?? null, resolved: false };
 }
 
 const ACT_SIGNALS =
@@ -406,24 +418,33 @@ export function buildHandover(
   const items: HandoverItem[] = [];
   const unclear = new Set<HandoverItem>();
   for (const thread of threads) {
-    const { state, openSinceMs, resolved } = classifyState(thread, cutoffMs);
+    const { state, openSinceMs, openSinceEntry, resolved } = classifyState(thread, cutoffMs);
     let priority = basePriority(thread, resolved);
 
     const itemWarnings: string[] = [];
 
     // staleness: an act item with no update on the most recent shift drops to
     // pending but stays on the list, with "no update since".
-    const latestMs = Math.max(
-      ...thread.entries.map((e) => e.tsMs ?? -Infinity),
-    );
+    const latestEntry = [...thread.entries]
+      .filter((e) => e.tsMs !== null)
+      .sort((a, b) => a.tsMs! - b.tsMs!)
+      .pop();
+    const latestMs = latestEntry ? latestEntry.tsMs! : -Infinity;
     const tStart = tonightStart(new Date(cutoffMs)).getTime();
-    const openSinceStr = openSinceMs ? formatInTz(openSinceMs, hotel.timezone) : undefined;
+    // Prose/typed notes carry only a night date; show that, never the 06:00
+    // sort placeholder. Structured events keep their real logged time.
+    const showInstant = (ms: number, e: UEntry | null | undefined): string =>
+      e && e.source === "prose"
+        ? formatNightBefore(ms, hotel.timezone)
+        : formatInTz(ms, hotel.timezone);
+    const openSinceStr =
+      openSinceMs !== null ? showInstant(openSinceMs, openSinceEntry) : undefined;
     // Incidents keep the priority the manager chose; they are not downgraded
     // for staleness (a flagged medical incident should not quietly drop).
     if (priority === "act" && !resolved && latestMs <= tStart && thread.topic !== "incident") {
       priority = "pending";
-      const since = Number.isFinite(latestMs)
-        ? formatInTz(latestMs, hotel.timezone)
+      const since = latestEntry
+        ? showInstant(latestMs, latestEntry)
         : "an unknown date";
       itemWarnings.push(`No update since ${since}.`);
     }

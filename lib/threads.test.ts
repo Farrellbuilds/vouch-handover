@@ -301,6 +301,15 @@ describe("GROUP 2 — states, priority, warnings, openSince", () => {
     const dep = one(items30, "evt_0014"); // opens via evt_0007 at 2026-05-27T00:15+08:00
     expect(dep.openSince).toMatch(/^2026-05-27 00:15 \+08:00$/);
   });
+
+  it("a prose-only thread shows a date, never the 06:00 sort time", () => {
+    const safe = one(items30, "prose_8"); // 208 safe, prose-only, dated from the heading
+    expect(safe.openSince).toBe("night before 28 May, time not logged");
+    expect(safe.openSince).not.toMatch(/06:00|\d{2}:\d{2}/);
+    // its staleness warning must not leak 06:00 either
+    const since = (safe.warnings ?? []).find((w) => /no update since/i.test(w)) ?? "";
+    expect(since).not.toMatch(/06:00|\d{2}:\d{2}/);
+  });
 });
 
 describe("buildHandover — guest-leaving signal", () => {

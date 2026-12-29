@@ -16,6 +16,11 @@ const claudeEntrySchema = z.object({
   topic: z.string(),
   openState: z.enum(["open", "fixed", "uncertain"]),
   text: z.string(),
+  // false = greeting / sign-off / intro line. Not a handover item, but its
+  // quote still counts as read so the coverage check does not re-flag it.
+  // Defaults true so an omitted flag keeps the old "everything is an item"
+  // behaviour.
+  report: z.boolean().optional().default(true),
 });
 const claudeOutputSchema = z.object({ entries: z.array(claudeEntrySchema) });
 
@@ -52,7 +57,8 @@ For each distinct item in the log, output:
 - room: the room number as a string, or null.
 - topic: a short lowercase label (e.g. "aircon", "leak", "deposit", "safe", "wifi", "no-show", "room-status").
 - openState: "open" if it still needs action, "fixed" only if the log clearly says it was resolved, "uncertain" if unclear.
-- text: a short plain-English summary. Use ONLY facts in the quote. Do not add numbers, amounts, or policies that are not in the quote.
+- text: a short note written DIRECTLY to the morning manager, at most 2 sentences: what is wrong and what is needed. Use ONLY facts in the quote; do not add numbers, amounts, or policies that are not in the quote. Do NOT refer to the writer, the relief staffer, "the staff", or the log/note itself (never "the writer says", "the note mentions", "the log reports"). State the situation and the action plainly.
+- report: true for an operational item that belongs in the handover. Set it false ONLY for greetings, sign-offs, and intro/filler lines (for example "Hi all, covering tonight", "Few things to pass on:", "That's it from me."). For a report:false line, still copy the EXACT quote and leave text empty; code counts it as read so it is not re-flagged, but it is never shown as an item. Never set report:false to hide a real operational item.
 
 Cover every bullet and paragraph that carries operational meaning. Return ONLY JSON of the form {"entries":[...]} with no prose and no code fences.`;
 
@@ -122,10 +128,10 @@ function extractChunks(proseText: string): string[] {
   return chunks;
 }
 
-function isCovered(chunk: string, entries: ProseEntry[]): boolean {
-  return entries.some((e) => {
-    if (e.quote.length === 0) return false;
-    return chunk.includes(e.quote) || e.quote.includes(chunk);
+function isCovered(chunk: string, readQuotes: string[]): boolean {
+  return readQuotes.some((q) => {
+    if (q.length === 0) return false;
+    return chunk.includes(q) || q.includes(chunk);
   });
 }
 
@@ -136,6 +142,9 @@ function runChecks(
   const warnings: string[] = [];
   const entries: ProseEntry[] = [];
   const sources: Record<string, { text: string }> = {};
+  // Quotes code treats as "read" for the coverage check: every emitted entry
+  // plus the greetings/sign-offs the model marked report:false.
+  const readQuotes: string[] = [];
   let n = 0;
 
   for (const c of claude.entries) {
@@ -144,6 +153,13 @@ function runChecks(
       warnings.push(
         `Dropped an extracted entry whose quote is not in the source: "${c.quote.slice(0, 50)}"`,
       );
+      continue;
+    }
+
+    // 1b. a greeting / sign-off / intro line: not an item, but counts as read
+    // so the coverage check below does not re-surface it as pending.
+    if (c.report === false) {
+      readQuotes.push(c.quote);
       continue;
     }
 
@@ -181,12 +197,13 @@ function runChecks(
       text,
     });
     sources[id] = { text: c.quote };
+    readQuotes.push(c.quote);
   }
 
   // 4. every bullet/paragraph must be covered; otherwise surface it as pending.
   let s = 0;
   for (const chunk of extractChunks(proseText)) {
-    if (isCovered(chunk, entries)) continue;
+    if (isCovered(chunk, readQuotes)) continue;
     const id = `prose_u${++s}`;
     warnings.push(
       `Prose chunk not covered by any extracted entry; added as pending: "${chunk.slice(0, 50)}"`,

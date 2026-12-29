@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cutoffInstant, filterToCutoff, isTonight, tonightStart } from "./time";
+import { cutoffInstant, filterToCutoff, formatNightBefore, isTonight, tonightStart } from "./time";
 import type { RawEvent } from "./schema";
 import eventsData from "../data/events.json";
 
@@ -43,6 +43,15 @@ describe("filterToCutoff", () => {
   it("morning 30 May keeps all supplied events (none are after 07:00)", () => {
     const c = cutoffInstant("2026-05-30", tz);
     expect(filterToCutoff(events, c).length).toBe(events.length);
+  });
+});
+
+describe("formatNightBefore", () => {
+  it("renders the night date, never the 06:00 sort time", () => {
+    const ms = Date.parse("2026-05-28T06:00:00+08:00");
+    const s = formatNightBefore(ms, tz);
+    expect(s).toBe("night before 28 May, time not logged");
+    expect(s).not.toMatch(/06:00|\d{2}:\d{2}/);
   });
 });
 

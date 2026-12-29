@@ -55,6 +55,41 @@ describe("extractEntries grounding checks", () => {
     expect(r.sources[e.id]!.text).toBe(quote);
   });
 
+  it("a line marked report:false counts as read, is not an item, is not pending", async () => {
+    const completer = canned({
+      entries: [
+        { quote: "Few things to pass on:", nightHeading: null, room: null, topic: "intro", openState: "uncertain", text: "", report: false },
+        { quote: "Hi all, covering tonight, system was down most of the shift so writing this up by hand, sorry if messy.", nightHeading: null, room: null, topic: "greeting", openState: "uncertain", text: "", report: false },
+        { quote: "That's it from me.", nightHeading: null, room: null, topic: "signoff", openState: "uncertain", text: "", report: false },
+      ],
+    });
+    const r = await extractEntries(prose, completer, { useCache: false });
+    // not emitted as handover entries at all
+    expect(r.entries.some((e) => e.quote === "Few things to pass on:")).toBe(false);
+    expect(r.entries.some((e) => e.quote === "That's it from me.")).toBe(false);
+    // and NOT re-surfaced as uncovered/pending (coverage counted them as read)
+    expect(r.entries.some((e) => e.synthetic && e.quote.includes("Few things to pass on"))).toBe(false);
+    expect(r.entries.some((e) => e.synthetic && e.quote.includes("covering tonight"))).toBe(false);
+  });
+
+  it("still validates the quote of a report:false line (drops a fabricated one)", async () => {
+    const completer = canned({
+      entries: [
+        { quote: "Good evening everyone, hope all is well", nightHeading: null, room: null, topic: "greeting", openState: "uncertain", text: "", report: false },
+      ],
+    });
+    const r = await extractEntries(prose, completer, { useCache: false });
+    expect(r.warnings.some((w) => /not in the source/i.test(w))).toBe(true);
+    // its chunk is NOT counted as read, so the real greeting shows up as pending
+    expect(r.entries.some((e) => e.synthetic && e.quote.includes("covering tonight"))).toBe(true);
+  });
+
+  it("an uncovered line NOT marked report:false still appears as pending", async () => {
+    const completer = canned({ entries: [] });
+    const r = await extractEntries(prose, completer, { useCache: false });
+    expect(r.entries.some((e) => e.synthetic && e.quote.includes("Few things to pass on"))).toBe(true);
+  });
+
   it("surfaces uncovered bullets/paragraphs as synthetic pending entries", async () => {
     const completer = canned({ entries: [] });
     const r = await extractEntries(prose, completer, { useCache: false });
