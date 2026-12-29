@@ -156,6 +156,14 @@ test matrix quickly.
 | 17 | `max_tokens` was 2000 and (per docs) thinking tokens count toward it, so a long log could be silently truncated. | Docs check during the review. | Raised to 8000 and treat a `max_tokens`/context stop as a failure; `assertComplete` test. |
 | 18 | Hard-coded sample dates ("29 May"/"30 May" buttons, default date) sat in `HandoverClient.tsx`. | Second-AI review. | Removed; the picker defaults to the latest event's morning derived from the feed; source-scan test. |
 
+### Found by looking at the live page
+
+| # | Mistake | Caught by | Proof |
+|---|---------|-----------|-------|
+| 19 | Item summaries read like a transcript of the log ("the relief staffer says…", "the note mentions…") instead of a direct instruction to the morning manager. | Reading the live 28 May page. | Prompt now asks for a ≤2-sentence note written straight to the manager (what is wrong, what is needed) with no reference to the writer or the log; live run now reads e.g. "Chase building management first thing." |
+| 20 | Greetings, sign-offs and intro lines ("Hi all, covering tonight", "Few things to pass on:", "That's it from me.") were uncovered prose, so they surfaced as pending "uncovered" items. | Reading the live 28 May page. | Claude now returns them verbatim with `report:false`; code counts the quote as read (still substring-checked) so they are not shown, while any uncovered line NOT so marked still appears as pending. Tests in `extract.test.ts`; live 28 May now has 0 warnings and no greeting items. |
+| 21 | Typed prose notes have no clock time, but `openSince` (and "no update since") showed a fabricated `06:00` the log never states. | Reading the live 28 May page. | 06:00 is kept only for sorting; prose-derived times now render as "night before 28 May, time not logged", built from the night heading, while structured events keep their real logged time. Tests in `time.test.ts`/`threads.test.ts`. |
+
 ## What I'd do in hours 3–6
 
 - **Persist unresolved problems so patterns surface** (my idea): store
