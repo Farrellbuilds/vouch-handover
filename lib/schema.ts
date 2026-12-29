@@ -8,13 +8,13 @@ const timezoneOffset = z
   .regex(/^[+-]\d{2}:\d{2}$/, "timezone must be a UTC offset like +08:00");
 
 // ISO-8601 instant that MUST carry an explicit offset (or Z), and must parse to
-// a real moment in time. A bare date ("2026-05-30") or a local time with no
+// a real moment in time. A bare date ("2025-01-15") or a local time with no
 // offset is rejected, because the cutoff compares absolute instants.
 const isoTimestamp = z
   .string()
   .regex(
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:\d{2})$/,
-    "timestamp must be ISO-8601 with an offset, e.g. 2026-05-30T02:40:00+08:00",
+    "timestamp must be ISO-8601 with an offset, e.g. 2025-01-15T02:40:00+08:00",
   )
   .refine((s) => !Number.isNaN(Date.parse(s)), "timestamp is not a real date/time");
 

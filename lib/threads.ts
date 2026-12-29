@@ -1,0 +1,416 @@
+import type { RawEvent, Hotel, HandoverItem, SourceEntry } from "./schema";
+import type { ExtractionResult } from "./extract";
+import { cutoffInstant, tonightStart } from "./time";
+
+// ---- Medical/incident entries (guest felt unwell, declined ambulance, logged
+// for awareness). Priority is a judgement call the brief asks the manager to
+// confirm.
+// Default below; the item always carries a warning flagging it for review.
+export const INCIDENT_DEFAULT_PRIORITY: HandoverItem["priority"] = "fyi";
+
+type OpenState = "open" | "closed" | "uncertain";
+
+interface UEntry {
+  ref: string;
+  source: "event" | "prose";
+  tsMs: number | null; // null = prose whose night date could not be parsed
+  topic: string;
+  rooms: string[];
+  text: string; // grounded short summary
+  rawText: string; // original text, for the sources map
+  openState: OpenState;
+  roomStatus?: string;
+  relativeDate: boolean;
+  kind: string;
+}
+
+// ---------- topic + room extraction ----------
+
+export function topicOf(text: string): string {
+  const t = text.toLowerCase();
+  if (/did not match|name.*match|booking name|mismatch/.test(t)) return "identity";
+  if (/no.?show/.test(t) || /guaranteed booking/.test(t)) return "no-show";
+  if (/deposit/.test(t)) return "deposit";
+  if (/passport|immigration|scan|reporting/.test(t)) return "compliance";
+  if (/aircon|compressor|cooling|air-con/.test(t)) return "aircon";
+  if (/leak|water|corridor|drip|soaked|flood/.test(t)) return "leak";
+  if (/safe|保险箱/.test(t)) return "safe";
+  if (/wifi|wi-fi/.test(t)) return "wifi";
+  if (/basin|crack|damage/.test(t)) return "damage";
+  if (/noise/.test(t)) return "noise";
+  if (/unwell|medication|ambulance|incident|felt/.test(t)) return "incident";
+  if (/parcel|holding|front desk for/.test(t)) return "parcel";
+  if (/breakfast|kitchen/.test(t)) return "breakfast";
+  if (/walk.?in/.test(t)) return "walk-in";
+  if (/keycard|lost card/.test(t)) return "keycard";
+  if (/check.?in|checked in|arrival|late arrival/.test(t)) return "check-in";
+  if (/early.?checkout|refund.*invoice|leaving \d/.test(t)) return "checkout";
+  if (/goodwill|credit|ignore all|all clear|system note/.test(t)) return "guest-note";
+  return "other";
+}
+
+export function roomTokensOf(text: string, roomField?: string | null): string[] {
+  const rooms = new Set<string>();
+  if (roomField) rooms.add(roomField);
+  // Capture 3-digit room-like numbers, but skip money amounts (SGD / $ prefixed).
+  const re = /(SGD\s*|\$\s*)?\b(\d{3})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m[1]) continue; // preceded by a currency marker -> an amount, not a room
+    rooms.add(m[2]!);
+  }
+  return [...rooms];
+}
+
+const RELATIVE_DATE = /tomorrow|tonight|this morning|tmr|昨晚|明天|今晚|今早/i;
+const OUT_OF_ORDER = /out of order/i;
+
+// ---------- night-heading date parsing (prose) ----------
+
+const MONTHS: Record<string, number> = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+
+/** Parse "... morning Thu 28 May ..." into an instant at 06:00 in the hotel tz. */
+export function parseProseInstant(
+  heading: string | null,
+  year: number,
+  timezone: string,
+): number | null {
+  if (!heading) return null;
+  const m = heading.match(/morning\s+(?:[A-Za-z]+\s+)?(\d{1,2})\s+([A-Za-z]{3})/i);
+  if (!m) return null;
+  const day = Number(m[1]);
+  const mon = MONTHS[m[2]!.slice(0, 3).toLowerCase()];
+  if (mon === undefined || Number.isNaN(day)) return null;
+  const mm = String(mon + 1).padStart(2, "0");
+  const dd = String(day).padStart(2, "0");
+  const ms = Date.parse(`${year}-${mm}-${dd}T06:00:00${timezone}`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+// ---------- build unified entries ----------
+
+function eventOpenState(status: string): OpenState {
+  const s = status.toLowerCase();
+  if (s === "resolved") return "closed";
+  if (s === "unresolved" || s === "pending") return "open";
+  return "uncertain";
+}
+
+function proseOpenState(s: "open" | "fixed" | "uncertain"): OpenState {
+  return s === "fixed" ? "closed" : s === "open" ? "open" : "uncertain";
+}
+
+// ---------- union-find grouping ----------
+
+class UF {
+  private parent: number[];
+  constructor(n: number) {
+    this.parent = Array.from({ length: n }, (_, i) => i);
+  }
+  find(x: number): number {
+    while (this.parent[x] !== x) {
+      this.parent[x] = this.parent[this.parent[x]!]!;
+      x = this.parent[x]!;
+    }
+    return x;
+  }
+  union(a: number, b: number): void {
+    this.parent[this.find(a)] = this.find(b);
+  }
+}
+
+function overlaps(a: string[], b: string[]): boolean {
+  if (a.length === 0 && b.length === 0) return true; // same topic, both location-less
+  return a.some((x) => b.includes(x));
+}
+
+// ---------- state + priority ----------
+
+function isClearFix(e: UEntry, threadTopic: string): boolean {
+  // A resolved check-in never closes another problem.
+  if (e.topic === "check-in") return false;
+  return e.openState === "closed" && e.topic === threadTopic;
+}
+
+interface Thread {
+  entries: UEntry[];
+  topic: string;
+  rooms: string[];
+  contradiction?: boolean;
+}
+
+function classifyState(
+  thread: Thread,
+  cutoffMs: number,
+): { state: HandoverItem["state"]; openSinceMs: number | null; resolved: boolean } {
+  const dated = thread.entries.filter((e) => e.tsMs !== null) as (UEntry & {
+    tsMs: number;
+  })[];
+  const sorted = [...dated].sort((a, b) => a.tsMs - b.tsMs);
+  const latest = sorted[sorted.length - 1];
+  const earliest = sorted[0];
+  const tStart = tonightStart(new Date(cutoffMs)).getTime();
+
+  const resolved = latest ? isClearFix(latest, thread.topic) : false;
+  if (resolved && latest) {
+    const state =
+      latest.tsMs > tStart ? "newly_resolved" : "resolved_earlier";
+    return { state, openSinceMs: earliest ? earliest.tsMs : null, resolved: true };
+  }
+
+  // open thread
+  const firstMs = earliest ? earliest.tsMs : null;
+  const allTonight =
+    dated.length > 0 && dated.every((e) => e.tsMs > tStart);
+  const state: HandoverItem["state"] = allTonight ? "new_tonight" : "still_open";
+  return { state, openSinceMs: firstMs, resolved: false };
+}
+
+const ACT_SIGNALS =
+  /checks? out|check-?out|leaving|departs?|退房|赶飞机|deadline|48 hour|before checkout|overdue|past the|打不开|locked in|can't leave|stuck|保险箱|leak|drip|soaked|flood|refund.*invoice/i;
+
+// NOTE: deliberately does NOT include "all clear" — that phrase appears inside
+// the injected guest note (evt_0026) and must never downgrade anything.
+const FYI_SIGNALS =
+  /waiv|do not charge|does not charge|prepaid|holding a parcel|parcel at front|recommended nearby|turned away|apologi|noise stopped|logged for awareness/i;
+
+function basePriority(
+  thread: Thread,
+  resolved: boolean,
+): HandoverItem["priority"] {
+  if (resolved) return "fyi";
+  if (thread.contradiction) return "pending";
+  const blob = thread.entries.map((e) => `${e.rawText} ${e.text}`).join(" ");
+
+  if (thread.topic === "incident") return INCIDENT_DEFAULT_PRIORITY;
+  if (FYI_SIGNALS.test(blob) && !ACT_SIGNALS.test(blob)) return "fyi";
+  if (ACT_SIGNALS.test(blob)) return "act";
+  return "pending";
+}
+
+// ---------- item text ----------
+
+function buildText(
+  thread: Thread,
+  priority: HandoverItem["priority"],
+): string {
+  const dated = [...thread.entries].sort(
+    (a, b) => (a.tsMs ?? -Infinity) - (b.tsMs ?? -Infinity),
+  );
+  const headline = thread.contradiction
+    ? dated.map((e) => e.text).join(" || CONFLICTS WITH: ")
+    : (dated[dated.length - 1] ?? thread.entries[0])!.text;
+  const suffix =
+    priority === "act"
+      ? " — needs action this morning."
+      : priority === "pending"
+        ? " — open, can wait; monitor."
+        : " — no action needed.";
+  const roomStr = thread.rooms.length ? `[${thread.rooms.join(", ")}] ` : "";
+  return `${roomStr}${headline}${suffix}`;
+}
+
+// ---------- passport / 48h detail (grounded in check-in events) ----------
+
+function passportDetail(
+  thread: Thread,
+  allEvents: RawEvent[],
+  cutoffMs: number,
+): string[] {
+  const notes: string[] = [];
+  const rooms = thread.rooms;
+  const checkIns = allEvents.filter((e) =>
+    /check.?in|arrival/i.test(e.type) || /checked in|check-in|late arrival/i.test(e.description),
+  );
+  const past: string[] = [];
+  const missing: string[] = [];
+  for (const room of rooms) {
+    const ci = checkIns.find((e) => e.room === room);
+    if (!ci) {
+      missing.push(room);
+      continue;
+    }
+    const age = cutoffMs - Date.parse(ci.timestamp);
+    if (age > 48 * 3600 * 1000) past.push(`${room} (checked in ${ci.timestamp})`);
+  }
+  if (past.length) notes.push(`Past the 48-hour reporting deadline: ${past.join(", ")}.`);
+  if (missing.length) notes.push(`Check-in time not logged for: ${missing.join(", ")}.`);
+  return notes;
+}
+
+// ---------- main ----------
+
+export interface BuildResult {
+  items: HandoverItem[];
+  sources: Record<string, SourceEntry>;
+  warnings: string[];
+}
+
+export function buildHandover(
+  eventsInWindow: RawEvent[],
+  extraction: ExtractionResult,
+  hotel: Hotel,
+  morningDate: string,
+): BuildResult {
+  const warnings = [...extraction.warnings];
+  const cutoffMs = cutoffInstant(morningDate, hotel.timezone).getTime();
+  const year = Number(morningDate.slice(0, 4));
+
+  const master: Record<string, SourceEntry> = {};
+  const uentries: UEntry[] = [];
+
+  for (const ev of eventsInWindow) {
+    master[ev.id] = { text: ev.description };
+    uentries.push({
+      ref: ev.id,
+      source: "event",
+      tsMs: Date.parse(ev.timestamp),
+      topic: topicOf(`${ev.type} ${ev.description}`),
+      rooms: roomTokensOf(ev.description, ev.room),
+      text: ev.description,
+      rawText: ev.description,
+      openState: eventOpenState(ev.status),
+      roomStatus: OUT_OF_ORDER.test(ev.description) ? "OUT OF ORDER" : undefined,
+      relativeDate: RELATIVE_DATE.test(ev.description),
+      kind: ev.type,
+    });
+  }
+
+  for (const pe of extraction.entries) {
+    master[pe.id] = { text: pe.quote };
+    const tsMs = parseProseInstant(pe.nightHeading, year, hotel.timezone);
+    if (pe.nightHeading && tsMs === null) {
+      warnings.push(`Could not parse the night date for a prose entry: "${pe.nightHeading}"`);
+    }
+    if (tsMs !== null && tsMs > cutoffMs) continue; // prose from a later shift
+    uentries.push({
+      ref: pe.id,
+      source: "prose",
+      tsMs,
+      topic: topicOf(`${pe.quote} ${pe.text}`),
+      rooms: roomTokensOf(pe.quote, pe.room),
+      text: pe.text,
+      rawText: pe.quote,
+      openState: proseOpenState(pe.openState),
+      relativeDate: RELATIVE_DATE.test(pe.quote),
+      kind: pe.synthetic ? "prose-uncovered" : "prose",
+    });
+  }
+
+  // ---- contradiction pass: same room asserted both occupied and vacated ----
+  const OCCUPIED = /in-house|in house|still shows|staying|checked in through|系统/i;
+  const VACATED = /empty|not slept|ajar|no luggage|reconcile|checked out early|left/i;
+  const usedInContradiction = new Set<string>();
+  const threads: Thread[] = [];
+
+  const roomsSeen = new Set(uentries.flatMap((e) => e.rooms));
+  for (const room of roomsSeen) {
+    const here = uentries.filter((e) => e.rooms.includes(room));
+    const occ = here.find((e) => OCCUPIED.test(e.rawText));
+    const vac = here.find((e) => VACATED.test(e.rawText));
+    if (occ && vac && occ !== vac && vac.openState !== "closed") {
+      threads.push({
+        entries: [occ, vac],
+        topic: "room-status-conflict",
+        rooms: [room],
+        contradiction: true,
+      });
+      usedInContradiction.add(occ.ref);
+      usedInContradiction.add(vac.ref);
+    }
+  }
+
+  // ---- union-find grouping for the rest, within a topic, by room overlap ----
+  const rest = uentries.filter((e) => !usedInContradiction.has(e.ref));
+  const uf = new UF(rest.length);
+  for (let i = 0; i < rest.length; i++) {
+    for (let j = i + 1; j < rest.length; j++) {
+      if (rest[i]!.topic === rest[j]!.topic && overlaps(rest[i]!.rooms, rest[j]!.rooms)) {
+        uf.union(i, j);
+      }
+    }
+  }
+  const groups = new Map<number, UEntry[]>();
+  for (let i = 0; i < rest.length; i++) {
+    const r = uf.find(i);
+    (groups.get(r) ?? groups.set(r, []).get(r)!).push(rest[i]!);
+  }
+  for (const entries of groups.values()) {
+    threads.push({
+      entries,
+      topic: entries[0]!.topic,
+      rooms: [...new Set(entries.flatMap((e) => e.rooms))].sort(),
+    });
+  }
+
+  // ---- build items ----
+  const items: HandoverItem[] = [];
+  for (const thread of threads) {
+    const { state, openSinceMs, resolved } = classifyState(thread, cutoffMs);
+    let priority = basePriority(thread, resolved);
+
+    const itemWarnings: string[] = [];
+
+    // staleness: an act item with no update on the most recent shift drops to
+    // pending but stays on the list, with "no update since".
+    const latestMs = Math.max(
+      ...thread.entries.map((e) => e.tsMs ?? -Infinity),
+    );
+    const tStart = tonightStart(new Date(cutoffMs)).getTime();
+    let openSinceStr = openSinceMs ? new Date(openSinceMs).toISOString() : undefined;
+    if (priority === "act" && !resolved && latestMs <= tStart) {
+      priority = "pending";
+      const since = Number.isFinite(latestMs)
+        ? new Date(latestMs).toISOString()
+        : "an unknown date";
+      itemWarnings.push(`No update since ${since}.`);
+    }
+
+    if (thread.contradiction) {
+      itemWarnings.push(
+        "Entries disagree and no one confirmed which is right; manager to verify. Do not assume the guest left.",
+      );
+    }
+    if (thread.topic === "incident") {
+      itemWarnings.push(
+        "Priority is a judgement call (guest declined ambulance, logged for awareness); confirm with manager.",
+      );
+    }
+    if (thread.entries.some((e) => e.relativeDate)) {
+      itemWarnings.push(
+        "Contains a relative date (e.g. \"tomorrow\"); the actual date is unclear — verify, do not assume.",
+      );
+    }
+
+    let text = buildText(thread, priority);
+    if (thread.topic === "compliance") {
+      const detail = passportDetail(thread, eventsInWindow, cutoffMs);
+      if (detail.length) text += " " + detail.join(" ");
+    }
+
+    const roomStatus = thread.entries.find((e) => e.roomStatus)?.roomStatus;
+
+    items.push({
+      text,
+      priority,
+      state,
+      refs: thread.entries.map((e) => e.ref),
+      ...(openSinceStr ? { openSince: openSinceStr } : {}),
+      ...(roomStatus ? { roomStatus } : {}),
+      ...(itemWarnings.length ? { warnings: itemWarnings } : {}),
+    });
+  }
+
+  // order: act, pending, fyi
+  const rank = { act: 0, pending: 1, fyi: 2 } as const;
+  items.sort((a, b) => rank[a.priority] - rank[b.priority]);
+
+  // sources: only the referenced ids
+  const sources: Record<string, SourceEntry> = {};
+  for (const it of items) for (const r of it.refs) if (master[r]) sources[r] = master[r]!;
+
+  return { items, sources, warnings };
+}
