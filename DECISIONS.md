@@ -178,6 +178,14 @@ too, not only AI answers.
   never dropped).
 - Night-date parsing expects a heading like "morning Thu 28 May"; other formats
   are flagged, not guessed.
+- **No negation handling (deliberate).** Urgency and danger are matched on
+  keywords, so "Checked it, no leak, not an emergency" still reads as act. I
+  chose **too urgent over missed**: for a 7am safety read, a false act that a
+  human dismisses in seconds is safer than a real fire scored as pending. Danger
+  words (fire, smoke, gas, emergency, evacuated, injury, violence, trapped, and
+  their Chinese equivalents) force act when open. An open note that matches no
+  topic and no urgency words stays pending but is flagged "Urgency unclear,
+  please check" and floated to the top of the pending list for a human to judge.
 - Priority is signal-based; a genuinely novel urgency phrasing may be classified
   pending rather than act. The grounding guarantees still hold — nothing is
   invented — but the label may need a human glance.

@@ -195,6 +195,15 @@ const ACT_SIGNALS =
   // team to decide" (evt_0010) is NOT a guest departure and must not match.
   /checks? out|check-?out|leaving\s+\d|leaving (?:at|today|this|tonight|early|soon)|departure|退房|赶飞机|deadline|48 hour|before checkout|overdue|past the|打不开|locked in|can't leave|stuck|保险箱|leak|drip|soaked|flood|refund.*invoice/i;
 
+// Danger to people: always act when open, in English and Chinese. Broad on
+// purpose — see the negation note in DECISIONS ("too urgent" beats "missed").
+const DANGER_SIGNALS =
+  /\bfire\b|\bsmoke\b|\bgas\b|emergency|evacuat|injur|violence|violent|trapped|火灾|起火|冒烟|煤气|瓦斯|紧急|疏散|受伤|暴力|被困/i;
+
+// Topics code could not classify. Used both to keep them from merging and to
+// flag an open one whose urgency is unknown.
+const GENERIC_TOPICS = new Set(["other", "uncovered"]);
+
 // NOTE: deliberately does NOT include "all clear" — that phrase appears inside
 // the injected guest note (evt_0026) and must never downgrade anything.
 const FYI_SIGNALS =
@@ -208,6 +217,7 @@ function basePriority(
   if (thread.contradiction) return "pending";
   const blob = thread.entries.map((e) => `${e.rawText} ${e.text}`).join(" ");
 
+  if (DANGER_SIGNALS.test(blob)) return "act"; // danger to people wins
   if (thread.topic === "incident") return INCIDENT_DEFAULT_PRIORITY;
   if (FYI_SIGNALS.test(blob) && !ACT_SIGNALS.test(blob)) return "fyi";
   if (ACT_SIGNALS.test(blob)) return "act";
@@ -369,13 +379,12 @@ export function buildHandover(
   // Generic buckets are not a shared problem: two "other"/"uncovered" entries
   // must never merge, even with a shared or absent room (e.g. "lift is stuck"
   // and "coffee machine is broken" stay separate items).
-  const GENERIC = new Set(["other", "uncovered"]);
   const rest = uentries.filter((e) => !usedInContradiction.has(e.ref));
   const uf = new UF(rest.length);
   for (let i = 0; i < rest.length; i++) {
     for (let j = i + 1; j < rest.length; j++) {
       const t = rest[i]!.topic;
-      if (t === rest[j]!.topic && !GENERIC.has(t) && overlaps(rest[i]!.rooms, rest[j]!.rooms)) {
+      if (t === rest[j]!.topic && !GENERIC_TOPICS.has(t) && overlaps(rest[i]!.rooms, rest[j]!.rooms)) {
         uf.union(i, j);
       }
     }
@@ -395,6 +404,7 @@ export function buildHandover(
 
   // ---- build items ----
   const items: HandoverItem[] = [];
+  const unclear = new Set<HandoverItem>();
   for (const thread of threads) {
     const { state, openSinceMs, resolved } = classifyState(thread, cutoffMs);
     let priority = basePriority(thread, resolved);
@@ -434,6 +444,13 @@ export function buildHandover(
       );
     }
 
+    // An open note we could not classify and that shows no urgency: keep it
+    // pending, but flag it and float it to the top of the pending list so a
+    // human looks at it first.
+    const urgencyUnclear =
+      priority === "pending" && !resolved && GENERIC_TOPICS.has(thread.topic);
+    if (urgencyUnclear) itemWarnings.push("Urgency unclear, please check");
+
     let text = buildText(thread, priority);
     if (thread.topic === "compliance") {
       const detail = passportDetail(thread, eventsInWindow, cutoffMs);
@@ -442,7 +459,7 @@ export function buildHandover(
 
     const roomStatus = thread.entries.find((e) => e.roomStatus)?.roomStatus;
 
-    items.push({
+    const item: HandoverItem = {
       text,
       priority,
       state,
@@ -450,12 +467,18 @@ export function buildHandover(
       ...(openSinceStr ? { openSince: openSinceStr } : {}),
       ...(roomStatus ? { roomStatus } : {}),
       ...(itemWarnings.length ? { warnings: itemWarnings } : {}),
-    });
+    };
+    items.push(item);
+    if (urgencyUnclear) unclear.add(item);
   }
 
-  // order: act, pending, fyi
+  // order: act, pending, fyi; within a priority, unclear-urgency items first.
   const rank = { act: 0, pending: 1, fyi: 2 } as const;
-  items.sort((a, b) => rank[a.priority] - rank[b.priority]);
+  items.sort(
+    (a, b) =>
+      rank[a.priority] - rank[b.priority] ||
+      (unclear.has(a) ? 0 : 1) - (unclear.has(b) ? 0 : 1),
+  );
 
   // sources: only the referenced ids
   const sources: Record<string, SourceEntry> = {};

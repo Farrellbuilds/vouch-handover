@@ -229,6 +229,46 @@ describe("GROUP 1b — generic 'other' entries never merge", () => {
   });
 });
 
+describe("GROUP 5 — danger, unclear urgency, negation", () => {
+  const note = (id: string, description: string, status = "unresolved"): RawEvent => ({
+    id, timestamp: "2026-05-30T02:00:00+08:00", type: "note", room: null, guest: null, description, status,
+  });
+  const build = (events: RawEvent[]) => buildHandover(events, emptyExtraction, hotel, "2026-05-30");
+
+  it("marks a danger-to-people note act (English)", () => {
+    const { items } = build([note("f", "Fire alarm went off in the kitchen, emergency, evacuated guests.")]);
+    expect(one(items, "f").priority).toBe("act");
+  });
+
+  it("marks a danger-to-people note act (Chinese)", () => {
+    const { items } = build([note("z", "厨房起火，紧急疏散客人，有人被困。")]);
+    expect(one(items, "z").priority).toBe("act");
+  });
+
+  it("flags an unknown-topic, no-urgency open note pending + first among pending", () => {
+    const { items } = build([
+      note("vend", "The vending machine on the 3rd floor keeps eating coins."),
+      note("bk", "guest angry abt breakfast, kitchen not open"),
+    ]);
+    const v = one(items, "vend");
+    expect(v.priority).toBe("pending");
+    expect((v.warnings ?? []).some((w) => /Urgency unclear, please check/i.test(w))).toBe(true);
+    const pending = items.filter((i) => i.priority === "pending");
+    expect(pending[0]!.refs).toContain("vend"); // listed first among pending
+  });
+
+  it("does not add the unclear warning when a topic is known", () => {
+    const { items } = build([note("bk", "guest angry abt breakfast, kitchen not open")]);
+    // 'breakfast' is a known topic
+    expect((one(items, "bk").warnings ?? []).some((w) => /Urgency unclear/i.test(w))).toBe(false);
+  });
+
+  it("does NOT handle negation: 'no leak, not an emergency' still acts (chosen: too-urgent over missed)", () => {
+    const { items } = build([note("neg", "Checked it, no leak, not an emergency.")]);
+    expect(one(items, "neg").priority).toBe("act");
+  });
+});
+
 describe("GROUP 2 — states, priority, warnings, openSince", () => {
   const items30 = buildFor("2026-05-30").items;
 
