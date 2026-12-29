@@ -37,7 +37,8 @@ export const liveCompleter: Completer = async ({ system, user }) => {
   const resp = await getClient().messages.create({
     model: MODEL,
     max_tokens: 2000,
-    temperature: 0,
+    // NOTE: no `temperature` — it is deprecated for this model and the API
+    // rejects the request with a 400 if it is sent.
     system,
     messages: [{ role: "user", content: user }],
   });

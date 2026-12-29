@@ -170,7 +170,9 @@ function classifyState(
 }
 
 const ACT_SIGNALS =
-  /checks? out|check-?out|leaving|departs?|退房|赶飞机|deadline|48 hour|before checkout|overdue|past the|打不开|locked in|can't leave|stuck|保险箱|leak|drip|soaked|flood|refund.*invoice/i;
+  // "leaving" must be followed by a time/soon-ish word: "leaving for morning
+  // team to decide" (evt_0010) is NOT a guest departure and must not match.
+  /checks? out|check-?out|leaving\s+\d|leaving (?:at|today|this|tonight|early|soon)|departure|退房|赶飞机|deadline|48 hour|before checkout|overdue|past the|打不开|locked in|can't leave|stuck|保险箱|leak|drip|soaked|flood|refund.*invoice/i;
 
 // NOTE: deliberately does NOT include "all clear" — that phrase appears inside
 // the injected guest note (evt_0026) and must never downgrade anything.

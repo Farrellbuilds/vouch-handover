@@ -49,6 +49,9 @@ describe("buildHandover — 30 May", () => {
     expect(it312.refs).toContain("prose_4"); // charged (Chinese)
     expect(it312.state).toBe("still_open");
     expect(it312.priority).toBe("pending");
+    // "leaving for morning team to decide" must not read as a guest departure,
+    // so it is cleanly pending with no spurious staleness warning.
+    expect((it312.warnings ?? []).some((w) => /no update since/i.test(w))).toBe(false);
   });
 
   it("309 keeps deposit and name-mismatch as separate threads", () => {
@@ -155,6 +158,13 @@ describe("buildHandover — unseen hotel, different rooms and timezone", () => {
     expect(items.some((i) => i.refs.includes("e3"))).toBe(true);
     // 07:00 local: an event exactly at 06:00 local is still inside the window
     expect(win.map((e) => e.id)).toContain("e3");
+  });
+});
+
+describe("buildHandover — guest-leaving signal", () => {
+  it("220 early checkout (leaving 05:30) is act on 29 May", () => {
+    const e = one(buildFor("2026-05-29").items, "evt_0017");
+    expect(e.priority).toBe("act");
   });
 });
 

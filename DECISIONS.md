@@ -119,6 +119,8 @@ test matrix quickly.
 | 4 | A sample room number (301) and date (2026-05-30) leaked into source comments/strings, which the brief forbids outside tests/data. | `grep` over `lib/**`. | Scrubbed; grep now shows them only in tests, `data/`, and a neutral schema example. |
 | 5 | Scaffolded on Next `15.1.6`, which has a published security CVE. | `npm install` warning. | Upgraded to patched `15.5.31`. |
 | 6 | `noUncheckedIndexedAccess` error on a regex match index. | `npm run typecheck`. | Fixed with optional chaining; typecheck clean. |
+| 7 | Sent `temperature: 0` to Claude; `claude-sonnet-5-6` rejects it with `400 temperature is deprecated for this model`, so every live extraction failed (the mocked tests never saw it). | Live `curl` against the deployed URL returned `502 partial` with that exact API error. | Removed `temperature` from the call; redeployed; live curl now returns full handovers. |
+| 8 | evt_0010's "...NOT yet charged - **leaving** for morning team to decide" false-matched the guest-leaving act signal, so the 312 dispute showed `act` plus a misleading "no update since". | Reading the live 29/30 May output. | Tightened the signal to require "leaving" + a time ("leaving 05:30"); added a test. 312 is now cleanly pending. |
 
 ## What I'd do in hours 3–6
 
