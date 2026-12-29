@@ -1,12 +1,13 @@
 # DECISIONS
 
-**Time:** About 40 min deciding the rules, 1h20 building and 45 min reviewing
-and fixing, on the evening of 29 December with breaks. That is over the two
-hours: the working version was done at about two hours, and the review came
-after.
+**Time:** About 2 hours for the working version, on the evening of 29 December
+with breaks: 40 minutes deciding the rules and 1 hour 20 building. After that I
+reviewed it with inputs that weren't in the sample and fixed what I found, which
+went past the two hours. Those fixes are separate commits, so you can see what
+the two-hour version looked like.
 
 **Who did what:** Claude Code wrote the code and tests, I made the product
-decisions and committed each part, and a second AI chat reviewed it.
+decisions and committed each part, and I ran the review using a second AI chat.
 
 ## What I built
 
@@ -28,7 +29,7 @@ decisions and committed each part, and a second AI chat reviewed it.
 
 - **No database.** Threads are recomputed per request from the supplied feed.
   Persisting history (for recurring-pattern detection) is the top hour-3+ item
-  below. Within 1.5h, correctness on the supplied data mattered more.
+  below. Within two hours, correctness on the supplied data mattered more.
 - **Cache is warm-instance only** (`globalThis` map), not a shared store. It's an
   optimisation, never a correctness requirement, and failures are never cached.
 - **No auth / multi-tenant storage.** Out of scope. A crude per-day model-call
@@ -211,5 +212,8 @@ too, not only AI answers.
   code only verifies the quote word for word and the numbers in it. A summary
   that misreads a real quote can slip through; the **Show source** button on
   every item exists so the manager can always check the original.
+- Claude decides which lines are only greetings. If it marks a real problem as a
+  greeting, that line is hidden without a warning. Next I'd list the skipped
+  lines on the page.
 - Contradiction detection currently covers the occupied-vs-empty room case only.
 - The warm-instance cache does not survive cold starts or scale across instances.
